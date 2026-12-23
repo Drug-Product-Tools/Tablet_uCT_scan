@@ -20,7 +20,8 @@ from .config import Config
 from .io import VolumeMeta, load_volume, save_tiff_stack
 from .porosity import (TabletGeometry, density_porosity, percolation_through_thickness,
                        pore_size_distribution, porosity_metrics, porosity_profiles, tablet_geometry)
-from .segment import Segmentation, ThresholdResult, compute_threshold, segment_tablet, threshold_sensitivity
+from .segment import (Segmentation, ThresholdResult, classify_solid_phases, compute_threshold,
+                      resolve_solid_phases, segment_tablet, threshold_sensitivity)
 
 log = logging.getLogger("tabpore")
 
@@ -50,6 +51,7 @@ class AnalysisResult:
     labels: object | None = None          # low-memory mode: label volume (0 outside, 1 solid, 2 open, 3 closed)
     work: object | None = None            # low-memory mode: the work folder holding it
     memory: dict = field(default_factory=dict)
+    solid_phases: dict | None = None      # multi-phase powder density breakdown (optional)
 
     def summary(self, sample: str | None = None) -> dict:
         tablet = self.geometry.to_dict(self.voxel_size_um)
@@ -69,6 +71,7 @@ class AnalysisResult:
             "threshold": self.threshold.to_dict(),
             "tablet": tablet,
             "porosity": self.porosity,
+            "solid_phases": self.solid_phases,
             "percolation": self.percolation,
             "threshold_sensitivity": self.sensitivity,
             "pore_size_local_thickness": self.psd_summary or None,
@@ -262,9 +265,16 @@ def analyze(volume: np.ndarray, config: Config | None = None, *, meta: VolumeMet
                 network = extract_streams(labels, vs, depth=depth, prune=cfg.stream_prune, ingress=cfg.ingress,
                                           fluid=_fluid(cfg), envelope_volume_mm3=env_mm3)
                 del labels, depth
+    sp_spec = resolve_solid_phases(cfg, thr)
+    solid_phases = None
+    if sp_spec:
+        solid_phases = classify_solid_phases(
+            lambda a, b: vol[a:b], lambda a, b: seg.envelope[a:b] & ~seg.pores[a:b],
+            vol.shape, sp_spec, vs, geom.envelope_voxels,
+        )
     res = AnalysisResult(cfg, meta, vs, voxel_units, thr, seg, open_mask, geom, porosity, perc, sens,
                          profiles, psd, psd_summary, density, network, vol,
-                         time.perf_counter() - t0, warnings, prep)
+                         time.perf_counter() - t0, warnings, prep, solid_phases=solid_phases)
     log.info("Porosity %.2f %% (core %.2f %%, open %.2f %%, closed %.2f %%) in %.1f s",
              porosity["total_percent"], porosity["core_percent"], porosity["open_percent"],
              porosity["closed_percent"], res.runtime_s)
@@ -303,6 +313,9 @@ def summary_lines(res: AnalysisResult, sample: str) -> list[str]:
               f"  Porosity, core        : {_fmt(p['core_percent'])} %  (outer {p['shell_excluded_um']:g} {L} excluded)",
               f"  Open / closed         : {_fmt(p['open_percent'])} % / {_fmt(p['closed_percent'])} %  "
               f"({p['n_closed_pores']} closed pores)"]
+    if res.solid_phases and res.solid_phases.get("phases"):
+        parts = [f"{ph['label']} {ph['tablet_percent']:.2f} %" for ph in res.solid_phases["phases"]]
+        lines.append(f"  Powder phases         : {' · '.join(parts)}  (of tablet)")
     if res.sensitivity:
         vals = [s["porosity_percent"] for s in res.sensitivity]
         lines.append(f"  Threshold sensitivity : {min(vals):.2f} - {max(vals):.2f} %")
@@ -361,6 +374,8 @@ def save_results(res: AnalysisResult, out_dir: str | Path, sample: str = "sample
     summary = res.summary(sample)
     (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     res.profiles.to_csv(out / "profiles.csv", index=False)
+    if res.solid_phases and res.solid_phases.get("phases"):
+        pd.DataFrame(res.solid_phases["phases"]).to_csv(out / "phases.csv", index=False)
     if res.sensitivity:
         pd.DataFrame(res.sensitivity).to_csv(out / "threshold_sensitivity.csv", index=False)
     if res.psd is not None:

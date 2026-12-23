@@ -250,12 +250,26 @@ def export_viewer(res, out_dir: str | Path, sample: str = "sample", *, max_displ
     ny, nx = len(range(lo[1], hi[1], f)), len(range(lo[2], hi[2], f))
     lab = np.empty((len(zs), ny, nx), np.uint8)
     po, pc, pe = (np.zeros(len(zs), np.int64) for _ in range(3))
+    sp = getattr(res, "solid_phases", None)
+    sp_phases = sp["phases"] if sp and sp.get("phases") and len(sp["phases"]) >= 2 and res.volume is not None else None
+    G_planes = _planes(res.volume) if sp_phases is not None else None
+    if sp_phases is not None:
+        from .segment import assign_solid_phase_codes
     for k, z in enumerate(zs):
         pl = L(z)
-        lab[k] = pl[ys, xs]
+        sub = pl[ys, xs]
+        if sp_phases is not None:
+            sub = sub.copy()
+            sm = sub == 1
+            if sm.any():
+                gpl = G_planes(z)[ys, xs]
+                codes = assign_solid_phase_codes(gpl, sm, sp_phases, base_code=4)
+                sub[sm] = codes[sm]
+        lab[k] = sub
         pe[k], po[k], pc[k] = np.count_nonzero(pl), np.count_nonzero(pl == 2), np.count_nonzero(pl == 3)
     vox = f * vs
-    lab_atlas = _atlas(lab * np.uint8(85), out, "labels", "png")
+    label_scale = 36 if sp_phases is not None else 85
+    lab_atlas = _atlas(lab * np.uint8(label_scale), out, "labels", "png")
 
     # grey: block means of 2f voxels over the same box
     grey = None
@@ -302,14 +316,14 @@ def export_viewer(res, out_dir: str | Path, sample: str = "sample", *, max_displ
     meta = {
         "format": 1, "sample": sample, "voxel_size_um": vs, "voxel_size_known": not res.voxel_units,
         "display_factor": f, "display_voxel_um": vox, "grey_factor": 2, "crop_origin_zyx": lo,
-        "analysed_shape_zyx": [Z, Y, X],
+        "analysed_shape_zyx": [Z, Y, X], "label_scale": label_scale, "solid_phases": sp,
         "labels_atlas": lab_atlas, "grey_atlas": grey,
         "slice_open_pct": [None if not np.isfinite(v) else round(float(v), 3) for v in sl_open],
         "slice_closed_pct": [None if not np.isfinite(v) else round(float(v), 3) for v in sl_closed],
         "profiles": prof, "psd": psd, "uptake": up, "net": net,
         "sensitivity": [{"step": r["step_fraction_of_peak_separation"], "threshold": round(r["threshold"], 3),
                          "porosity_pct": round(r["porosity_percent"], 3)} for r in (res.sensitivity or [])],
-        "summary": {k: s[k] for k in ("porosity", "tablet", "threshold", "preprocessing", "percolation",
+        "summary": {k: s[k] for k in ("porosity", "solid_phases", "tablet", "threshold", "preprocessing", "percolation",
                                       "pore_size_local_thickness", "density_porosity", "warnings", "runtime_s",
                                       "memory", "input", "tabpore_version", "created_utc", "config")},
     }

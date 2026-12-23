@@ -68,6 +68,11 @@ for (const b of $('res-tabs').querySelectorAll('button')) b.onclick = () => setT
 // ---------------------------------------------------------------- state & decoders
 let M, lab, g40, nz, ny, nx, NZ, NY, NX;
 const S = {z: 0, y: 0, x: 0, open: true, closed: true, env: true, cross: true, alpha: 0.75};
+const SOLID_MAP = {}; // code (4+) -> {id, label, short_label, hex, rgb, on}
+const hexToRgb = h => {
+  const m = String(h || '#059669').replace('#', '');
+  return [parseInt(m.slice(0, 2), 16) || 5, parseInt(m.slice(2, 4), 16) || 150, parseInt(m.slice(4, 6), 16) || 105];
+};
 const VIEWS = {}, OBS = [];
 
 async function getBytes(url, tick) {
@@ -259,12 +264,14 @@ function fillGrey(V) {
   V.grx.putImageData(V.gimg, 0, 0);
 }
 function fillOverlay(V) {
-  const sl = V.sl, w = V.w, h = V.h, d = V.oimg.data, a = Math.round(S.alpha * 255);
+  const sl = V.sl, w = V.w, h = V.h, d = V.oimg.data, a = Math.round(S.alpha * 255), sa = Math.round(S.alpha * 0.55 * 255);
   d.fill(0);
   for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
     const i = v * w + u, L = sl[i];
     let c = null, al = a;
-    if (L === 2 && S.open) c = OVL.open; else if (L === 3 && S.closed) c = OVL.closed;
+    if (L === 2 && S.open) c = OVL.open;
+    else if (L === 3 && S.closed) c = OVL.closed;
+    else if (L >= 4) { const sp = SOLID_MAP[L]; if (sp && sp.on) { c = sp.rgb; al = sa; } }
     if (S.env && L && ((u && !sl[i - 1]) || (u < w - 1 && !sl[i + 1]) || (v && !sl[i - w]) || (v < h - 1 && !sl[i + w]))) { c = OVL.env; al = 255; }
     if (c) { const j = i * 4; d[j] = c[0]; d[j + 1] = c[1]; d[j + 2] = c[2]; d[j + 3] = al; }
   }
@@ -328,9 +335,16 @@ function pickPoint(V, u, v) {
 function readout(V, u, v) {
   const p = toVol(V, u, v); if (!p) return;
   const L = lab[(p.z * ny + p.y) * nx + p.x];
-  const names = ['Outside air', 'Solid matrix', 'Open pore', 'Closed pore'];
-  const cls = ['', 'phase-solid', 'phase-open', 'phase-closed'][L];
-  $('readout').innerHTML = `Voxel (${p.x}, ${p.y}, ${p.z}) · ${mm((p.x + 0.5) * VOX)}, ${mm((p.y + 0.5) * VOX)}, ${mm((p.z + 0.5) * VOX)} mm · <span class="${cls}">${names[L]}</span>`;
+  let phaseHtml;
+  if (L >= 4 && SOLID_MAP[L]) {
+    const sp = SOLID_MAP[L];
+    phaseHtml = `<span style="color:${sp.hex};font-weight:600">${sp.label}</span>`;
+  } else {
+    const names = ['Outside air', 'Solid matrix', 'Open pore', 'Closed pore'];
+    const cls = ['', 'phase-solid', 'phase-open', 'phase-closed'][L] || '';
+    phaseHtml = `<span class="${cls}">${names[L] || 'Solid matrix'}</span>`;
+  }
+  $('readout').innerHTML = `Voxel (${p.x}, ${p.y}, ${p.z}) · ${mm((p.x + 0.5) * VOX)}, ${mm((p.y + 0.5) * VOX)}, ${mm((p.z + 0.5) * VOX)} mm · ${phaseHtml}`;
 }
 
 // ---------------------------------------------------------------- SVG Charts (inline card-footer readouts, no clipped tooltips)
@@ -950,6 +964,65 @@ function header() {
     el('div', {class: 'kpi-sub', text: k.sub})
   )));
 
+  const sp = M.solid_phases || s.solid_phases;
+  const spList = sp && Array.isArray(sp.phases) && sp.phases.length >= 2 ? sp.phases : null;
+  for (const k of Object.keys(SOLID_MAP)) delete SOLID_MAP[k];
+  const spToggles = $('s-phases');
+  if (spList) {
+    // Avoid blue color collision between Closed pores and Low-density powder (#0284C7)
+    if (spList.some(x => x.id === 'powder_low' || String(x.hex || '').toUpperCase() === '#0284C7')) {
+      OVL.closed = [245, 158, 11];
+      document.documentElement.style.setProperty('--c', '#B45309');
+      document.documentElement.style.setProperty('--c-sw', '#F59E0B');
+    }
+    const barSegs = [];
+    if (P.open_percent > 0) barSegs.push({w: P.open_percent, hex: '#EA580C', title: `Open pores: ${pct(P.open_percent, 2)}`});
+    if (P.closed_percent > 0) barSegs.push({w: P.closed_percent, hex: '#F59E0B', title: `Closed pores: ${pct(P.closed_percent, 2)}`});
+    const toggles = [];
+    for (let idx = 0; idx < spList.length; idx++) {
+      const ph = spList[idx], code = ph.code || (4 + idx), hex = ph.hex || '#059669';
+      SOLID_MAP[code] = {...ph, code, hex, rgb: hexToRgb(hex), on: true};
+      barSegs.push({w: ph.tablet_percent, hex, title: `${ph.label}: ${pct(ph.tablet_percent, 2)} of tablet (${pct(ph.solid_percent, 1)} of solid)`});
+      const cb = el('input', {type: 'checkbox', checked: '', onchange: e => {
+        SOLID_MAP[code].on = e.target.checked;
+        if (lab) { for (const V of Object.values(VIEWS)) { fillOverlay(V); draw(V); } }
+      }});
+      toggles.push(el('label', {}, cb, el('i', {class: 'sw', style: 'background:' + hex}), ph.short_label || ph.label));
+    }
+    spToggles.replaceChildren(...toggles);
+    const cutsTxt = (sp.cuts && sp.cuts.length) ? 'Solid cuts: ' + sp.cuts.map(c => nf(c, 0)).join(' / ') : '';
+    const pc = $('phase-comp');
+    pc.hidden = false;
+    pc.replaceChildren(
+      el('div', {class: 'phase-comp-h'},
+        el('div', {},
+          el('h3', {class: 'card-title', text: 'Powder density composition'}),
+          el('p', {class: 'card-sub', text: '3D volume breakdown of each classified powder density phase inside the tablet envelope.'}),
+        ),
+        cutsTxt ? el('span', {class: 'mono', style: 'font-size:11.5px;color:var(--mute)', text: cutsTxt}) : null,
+      ),
+      el('div', {class: 'phase-bar', role: 'img', 'aria-label': 'Stacked tablet phase composition'},
+        ...barSegs.map(seg => el('span', {style: `flex:${Math.max(0.01, seg.w)} 0 0;background:${seg.hex}`, title: seg.title}))
+      ),
+      el('div', {class: 'phase-cards'},
+        ...spList.map(ph => {
+          const rng = ph.min != null && ph.max != null ? `grey ${nf(ph.min, 0)}–${nf(ph.max, 0)}`
+            : ph.max != null ? `grey < ${nf(ph.max, 0)}`
+            : ph.min != null ? `grey ≥ ${nf(ph.min, 0)}` : '';
+          return el('div', {class: 'phase-card'},
+            el('div', {class: 'phase-card-top'}, el('span', {text: ph.label}), el('i', {class: 'sw', style: 'background:' + (ph.hex || '#059669')})),
+            el('div', {class: 'phase-card-val', text: pct(ph.tablet_percent, 2)}),
+            el('div', {class: 'phase-card-sub', text: `${pct(ph.solid_percent, 1)} of solid · ${nf(ph.volume_mm3, ph.volume_mm3 >= 10 ? 1 : 2)} mm³`}),
+            rng || ph.mean_grey != null ? el('div', {class: 'phase-card-sub', text: [ph.mean_grey != null ? `mean grey ${nf(ph.mean_grey, 0)}` : '', rng].filter(Boolean).join(' · ')}) : null,
+          );
+        })
+      ),
+    );
+  } else {
+    spToggles.replaceChildren();
+    $('phase-comp').hidden = true;
+  }
+
   const w = s.warnings || [];
   if (w.length) {
     $('warns').hidden = false;
@@ -988,6 +1061,7 @@ function check() {
 }
 
 const FDESC = {'summary.json': 'every number of the analysis', 'report.md': 'short report with the figures', 'profiles.csv': 'porosity with height, radius and depth',
+  'phases.csv': 'volume and share of each powder density phase',
   'pore_size_distribution.csv': 'pore thickness distribution', 'threshold_sensitivity.csv': 'porosity at shifted thresholds', 'log.txt': 'full analysis log',
   'job.json': 'scan path and settings used', 'network/channels.csv': 'one row per channel', 'network/nodes.csv': 'junctions, dead ends and pockets',
   'network/channels.vtk': 'centre lines with widths, for ParaView', 'network/channel_paths.npz': 'centre-line voxels (NumPy)', 'network/network_openpnm.npz': 'for OpenPNM',
@@ -1078,6 +1152,9 @@ function methods() {
     ['Analysed Z-range', inp.crop ? `Slices ${inp.crop[0]}–${inp.crop[1] - 1}` : 'Full volume'],
     ['Noise filter', filterTxt(s.preprocessing)],
     ['Thresholding', `${String(th.method || '').toUpperCase()} · cut = ${nf(th.value, 1)}` + (cfg.pores_are_bright ? ' (pores bright)' : '')],
+    ...(M.solid_phases && M.solid_phases.phases && M.solid_phases.phases.length >= 2
+      ? [['Powder phases', M.solid_phases.phases.map(p => `${p.label} (${pct(p.tablet_percent, 1)})`).join(' · ') + (M.solid_phases.cuts && M.solid_phases.cuts.length ? ` · cuts ${M.solid_phases.cuts.map(c => nf(c, 0)).join(' / ')}` : '')]]
+      : []),
     ['Tablet envelope', cfg.envelope_mode === 'full' ? 'Full volume ROI' : `${rnd(tb.envelope_closing_radius_um ?? cfg.closing_radius_um)} µm spherical closing · ${P.connectivity}-connectivity`],
     ['Min pore size', `${cfg.min_pore_voxels} voxels · core excludes outer ${rnd(P.shell_excluded_um)} µm`],
   ];
@@ -1214,7 +1291,9 @@ async function boot() {
   const files2d = [...M.labels_atlas.files, ...(G ? G.files : [])], tot2d = files2d.reduce((a, f) => a + (M.file_bytes[f] || 0), 0);
   let got2d = 0;
   const tick2d = n => { got2d += n; $('st-2d').textContent = `Loading slices: ${(got2d / 1e6).toFixed(1)} of ${(tot2d / 1e6).toFixed(1)} MB`; };
-  const lut = new Uint8Array(256).map((_, v) => Math.min(3, Math.round(v / 85)));
+  const labelScale = M.label_scale || 85;
+  const maxLabel = labelScale < 85 ? 7 : 3;
+  const lut = new Uint8Array(256).map((_, v) => Math.min(maxLabel, Math.round(v / labelScale)));
   const L = new Uint8Array(nz * ny * nx), Gv = new Uint8Array(NZ * NY * NX);
   const twoD = (async () => {
     await Promise.all([

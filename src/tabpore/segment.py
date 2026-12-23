@@ -355,3 +355,108 @@ def threshold_sensitivity(
          "porosity_percent": float(100.0 * c / max(n_env, 1))}
         for d, t, c in zip(steps, ts, counts)
     ]
+
+
+_DEFAULT_PHASE_META = {
+    "powder_low": ("Low-density powder", "Low-ρ powder", "#0284C7"),
+    "powder_med": ("Medium-density powder", "Med-ρ powder", "#059669"),
+    "powder_high": ("High-density powder", "High-ρ powder", "#7C3AED"),
+}
+
+
+def resolve_solid_phases(cfg, thr: ThresholdResult) -> list[dict] | None:
+    """Return normalized multi-phase solid density specs (2+ solid phases) if configured or Multi-Otsu."""
+    raw = getattr(cfg, "solid_phases", None)
+    if raw and isinstance(raw, list) and len(raw) >= 2:
+        out = []
+        for idx, item in enumerate(raw):
+            pid = str(item.get("id") or f"powder_{idx}")
+            d_lbl, d_short, d_hex = _DEFAULT_PHASE_META.get(pid, (f"Solid phase {idx + 1}", f"Phase {idx + 1}", "#059669"))
+            lo = item.get("min")
+            hi = item.get("max")
+            out.append({
+                "id": pid,
+                "label": str(item.get("label") or d_lbl),
+                "short_label": str(item.get("short_label") or d_short),
+                "hex": str(item.get("hex") or d_hex),
+                "min": None if lo is None else float(lo),
+                "max": None if hi is None else float(hi),
+            })
+        # Ensure internal cuts are sorted in increasing grey-value order
+        cuts = [p["max"] for p in out[:-1]]
+        if all(c is not None and np.isfinite(c) for c in cuts) and cuts == sorted(cuts):
+            return out
+        return None
+    if thr is not None and thr.method == "multiotsu" and len(thr.thresholds) >= 2:
+        # Internal cuts between solid phases (excluding the air/solid cut)
+        inner = list(thr.thresholds[:-1]) if cfg.pores_are_bright else list(thr.thresholds[1:])
+        if not inner:
+            return None
+        ids = ["powder_low", "powder_high"] if len(inner) == 1 else ["powder_low", "powder_med", "powder_high"][:len(inner) + 1]
+        if cfg.pores_are_bright:
+            ids = list(reversed(ids))
+        out = []
+        for k, pid in enumerate(ids):
+            d_lbl, d_short, d_hex = _DEFAULT_PHASE_META.get(pid, (f"Solid phase {k + 1}", f"Phase {k + 1}", "#059669"))
+            lo = None if k == 0 else float(inner[k - 1])
+            hi = None if k == len(ids) - 1 else float(inner[k])
+            out.append({"id": pid, "label": d_lbl, "short_label": d_short, "hex": d_hex, "min": lo, "max": hi})
+        return out
+    return None
+
+
+def assign_solid_phase_codes(grey: np.ndarray, solid_mask: np.ndarray, phases: list[dict],
+                             base_code: int = 4) -> np.ndarray:
+    """Assign uint8 phase codes (base_code .. base_code+K-1) to solid voxels using ordered cuts."""
+    out = np.zeros(solid_mask.shape, dtype=np.uint8)
+    if not phases or not np.any(solid_mask):
+        return out
+    cuts = np.asarray([float(p["max"]) for p in phases[:-1]], dtype=np.float64)
+    vals = grey[solid_mask]
+    idx = np.searchsorted(cuts, vals, side="right").astype(np.uint8)
+    out[solid_mask] = np.uint8(base_code) + idx
+    return out
+
+
+def classify_solid_phases(vol_read, solid_read, shape: tuple[int, int, int], phases: list[dict],
+                          voxel_size_um: float, n_envelope: int, chunk: int = 32) -> dict:
+    """Compute exact 3D volume fractions and mean grey values per solid density phase (slab-by-slab)."""
+    Z = int(shape[0])
+    k_n = len(phases)
+    cuts = np.asarray([float(p["max"]) for p in phases[:-1]], dtype=np.float64)
+    counts = np.zeros(k_n, dtype=np.int64)
+    gsums = np.zeros(k_n, dtype=np.float64)
+    for z0, z1 in slab_ranges(Z, chunk):
+        v = vol_read(z0, z1)
+        s = solid_read(z0, z1)
+        if not np.any(s):
+            continue
+        vals = np.asarray(v[s], dtype=np.float64)
+        idx = np.searchsorted(cuts, vals, side="right")
+        for k in range(k_n):
+            m = idx == k
+            c = int(np.count_nonzero(m))
+            if c:
+                counts[k] += c
+                gsums[k] += float(vals[m].sum())
+    n_solid = int(counts.sum())
+    vox_mm3 = (float(voxel_size_um) / 1000.0) ** 3
+    rows = []
+    for k, p in enumerate(phases):
+        c = int(counts[k])
+        rows.append({
+            "id": p["id"],
+            "label": p["label"],
+            "short_label": p["short_label"],
+            "hex": p["hex"],
+            "code": 4 + k,
+            "min": p["min"],
+            "max": p["max"],
+            "voxels": c,
+            "volume_mm3": float(c * vox_mm3),
+            "tablet_percent": float(100.0 * c / max(int(n_envelope), 1)),
+            "solid_percent": float(100.0 * c / max(n_solid, 1)),
+            "mean_grey": float(gsums[k] / c) if c else None,
+        })
+    return {"cuts": [float(x) for x in cuts], "phases": rows}
+

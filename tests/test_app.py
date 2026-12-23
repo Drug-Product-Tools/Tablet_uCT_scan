@@ -245,3 +245,34 @@ def test_open_results_folder(app, tmp_path, scan):
     assert c("GET", f"/runs/{rid}/viewer/meta.json")[0] == 200
     assert c("POST", f"/api/runs/{rid}/delete", {})[0] == 200
     assert (out / "summary.json").is_file()                                 # the folder itself stays
+
+
+def test_solid_phases_in_both_memory_modes(tmp_path, scan):
+    phases = [
+        {"id": "powder_low", "label": "Low-density powder", "short_label": "Low-ρ powder", "hex": "#0284C7", "min": None, "max": 36000},
+        {"id": "powder_med", "label": "Medium-density powder", "short_label": "Med-ρ powder", "hex": "#059669", "min": 36000, "max": 45000},
+        {"id": "powder_high", "label": "High-density powder", "short_label": "High-ρ powder", "hex": "#7C3AED", "min": 45000, "max": None},
+    ]
+    outs = {}
+    for mode in (False, True):
+        out = tmp_path / f"mp_{mode}"
+        cfg = Config(threshold_method="manual", threshold_value=22000, solid_phases=phases,
+                     viewer_data=True, low_memory=mode, figures=False, html=False, psd=False, network=False)
+        run(scan, out, cfg, sample="multi")
+        outs[mode] = out
+    sa = json.loads((outs[False] / "summary.json").read_text())
+    sb = json.loads((outs[True] / "summary.json").read_text())
+    assert sa["solid_phases"] == sb["solid_phases"]
+    sp = sa["solid_phases"]["phases"]
+    assert [p["id"] for p in sp] == ["powder_low", "powder_med", "powder_high"]
+    assert abs(sum(p["solid_percent"] for p in sp) - 100.0) < 1e-6
+    assert abs(sum(p["tablet_percent"] for p in sp) + sa["porosity"]["total_percent"] - 100.0) < 1e-4
+    assert (outs[False] / "phases.csv").is_file()
+    meta = json.loads((outs[False] / "viewer" / "meta.json").read_text())
+    assert meta["label_scale"] == 36 and len(meta["solid_phases"]["phases"]) == 3
+    from PIL import Image
+
+    tile = np.asarray(Image.open(outs[False] / "viewer" / meta["labels_atlas"]["files"][0]))
+    vals = set(np.unique(tile))
+    assert any(v >= 144 for v in vals), f"expected multi-phase solid codes >= 144, got {vals}"
+

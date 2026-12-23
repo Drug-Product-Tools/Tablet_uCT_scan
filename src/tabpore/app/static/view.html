@@ -139,6 +139,15 @@ table.sens tr.ref td{color:var(--ink-strong)}
 .meth-row dt{font-size:12px;color:var(--mute)}
 .meth-row dd{margin:0;font:400 12px/1.5 var(--font-mono);color:var(--ink-2);overflow-wrap:anywhere}
 @media (max-width:560px){.meth-row{grid-template-columns:minmax(0,1fr)}}
+.phase-comp{display:grid;gap:12px}
+.phase-comp-h{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px}
+.phase-bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:var(--surface-3);gap:1px}
+.phase-bar span{display:block;height:100%;min-width:2px}
+.phase-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:10px}
+.phase-card{border:1px solid var(--rule);border-radius:8px;background:var(--surface-2);padding:10px 12px;display:grid;gap:3px}
+.phase-card-top{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;font-weight:500;color:var(--ink-strong)}
+.phase-card-val{font:600 19px/1.2 var(--font-mono);font-variant-numeric:tabular-nums;color:var(--ink-strong)}
+.phase-card-sub{font:400 11px/1.4 var(--font-mono);font-variant-numeric:tabular-nums;color:var(--mute)}
 </style>
 </head>
 <body>
@@ -178,6 +187,9 @@ table.sens tr.ref td{color:var(--ink-strong)}
     <!-- 4-Column KPI Metric Strip -->
     <section class="kpi-grid" id="figs" aria-label="Key porosity metrics"></section>
 
+    <!-- Multi-Phase Powder Density Breakdown (shown when 2+ solid densities were classified) -->
+    <section class="card phase-comp" id="phase-comp" aria-label="Powder density composition" hidden></section>
+
     <!-- Hairline Warnings Banner -->
     <div class="banner-warn" id="warns" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -200,7 +212,8 @@ table.sens tr.ref td{color:var(--ink-strong)}
       <div class="card ribbon">
         <div class="ribbon-g">
           <label><input type="checkbox" id="s-open" checked><i class="sw sw-open"></i>Open pores</label>
-          <label><input type="checkbox" id="s-closed" checked><i class="sw sw-closed"></i>Closed pores</label>
+          <label><input type="checkbox" id="s-closed" checked><i class="sw sw-closed" id="sw-closed-lbl"></i>Closed pores</label>
+          <span id="s-phases" style="display:contents"></span>
           <label><input type="checkbox" id="s-env" checked><i class="sw sw-env"></i>Tablet outline</label>
           <label class="mute"><input type="checkbox" id="s-cross" checked>Crosshairs</label>
         </div>

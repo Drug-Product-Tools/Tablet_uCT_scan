@@ -384,6 +384,51 @@
       return {...best, bestDenoise: bestF, totalPoints: use.length, rawFisherScore: rawScore};
     }
 
+    function buildGuidedPatch(ev, cfg) {
+      const bright = !!cfg.pores_are_bright;
+      const toRawW = g255 => toRaw(bright ? (255 - g255) : g255);
+      const ord = ev.orderedClasses, cuts = ev.thresholds;
+      const pIdx = ord.indexOf('pore');
+      let rawCut;
+      if (pIdx >= 0) {
+        const cIdx = pIdx < cuts.length ? pIdx : cuts.length - 1;
+        rawCut = toRawW(cuts[cIdx]);
+      } else {
+        const hist = buildHist(getWorkingGrey(), st.slice.mask, cfg.envelope_mode === 'full');
+        rawCut = toRawW(otsu(hist));
+      }
+      // Build ordered solid phase boundaries (excluding 'pore') in increasing raw intensity order
+      const solidItems = [];
+      for (let i = 0; i < ord.length; i++) {
+        if (ord[i] === 'pore') continue;
+        solidItems.push({idx: i, cid: ord[i]});
+      }
+      let solidPhases = null;
+      if (solidItems.length >= 2) {
+        const rawOrder = bright ? solidItems.slice().reverse() : solidItems;
+        solidPhases = rawOrder.map((item, k) => {
+          const meta = BY_ID[item.cid];
+          let minVal = null, maxVal = null;
+          if (k > 0) {
+            const prev = rawOrder[k - 1];
+            const ci = Math.min(prev.idx, item.idx);
+            minVal = toRawW(cuts[ci]);
+          }
+          if (k < rawOrder.length - 1) {
+            const nxt = rawOrder[k + 1];
+            const ci = Math.min(item.idx, nxt.idx);
+            maxVal = toRawW(cuts[ci]);
+          }
+          return {id: item.cid, label: meta.label, short_label: meta.shortLabel, hex: meta.hex, min: minVal, max: maxVal};
+        });
+      }
+      const names = ord.map(id => BY_ID[id].shortLabel).join(', ');
+      const guidedLabel = solidPhases
+        ? `Label-guided · ${ord.length} phases (${names} · pore cut ${rawCut})`
+        : `Label-guided (pore cut ${rawCut})`;
+      return {threshold_method: 'manual', threshold_value: rawCut, solid_phases: solidPhases, guided_label: guidedLabel};
+    }
+
     function syncLabelsToSegmentation() {
       const use = activePoints();
       const distinct = new Set(use.map(p => p.classId)).size;
@@ -398,14 +443,13 @@
         if (ev) {
           st.guidedCuts = ev.thresholds;
           st.guidedClasses = ev.orderedClasses;
-          const rawCut = toRaw(ev.poreThreshold);
-          opts.applySettings({threshold_method: 'manual', threshold_value: rawCut, guided_label: `Label-guided (pore cut ${rawCut})`});
+          opts.applySettings(buildGuidedPatch(ev, cfg));
         }
       } else if (st.methodOverride === 'guided') {
         st.methodOverride = null;
         st.guidedCuts = null;
         st.guidedClasses = null;
-        opts.applySettings({threshold_method: st.prevMethod || 'otsu', threshold_value: null, guided_label: null});
+        opts.applySettings({threshold_method: st.prevMethod || 'otsu', threshold_value: null, solid_phases: null, guided_label: null});
       }
       render();
     }
@@ -681,18 +725,16 @@
         const applyBtn = q('cal-apply');
         if (applyBtn && rec) {
           applyBtn.onclick = () => {
-            const rawCut = toRaw(rec.poreThreshold);
+            const patch = buildGuidedPatch(rec, opts.getConfig());
             st.methodOverride = 'guided';
             st.guidedCuts = rec.thresholds;
             st.guidedClasses = rec.orderedClasses;
             opts.applySettings({
               denoise: rec.bestDenoise,
-              threshold_method: 'manual',
-              threshold_value: rawCut,
-              guided_label: `Label-guided (pore cut ${rawCut})`,
+              ...patch,
               toast: 'Applied optimal segmentation parameters',
             });
-            st.appliedMsg = `Applied ${rec.bestDenoise} filter + pore cut ${rawCut}`;
+            st.appliedMsg = `Applied ${rec.bestDenoise} filter + ${patch.solid_phases ? (patch.solid_phases.length + 1) + ' phases' : 'pore cut ' + patch.threshold_value}`;
             render();
           };
         }
@@ -774,14 +816,13 @@
         const ev = computeCurrentLabelEval(getWorkingGrey());
         if (ev) {
           st.guidedCuts = ev.thresholds; st.guidedClasses = ev.orderedClasses;
-          const rawCut = toRaw(ev.poreThreshold);
-          opts.applySettings({threshold_method: 'manual', threshold_value: rawCut, guided_label: `Label-guided (pore cut ${rawCut})`});
+          opts.applySettings(buildGuidedPatch(ev, opts.getConfig()));
         }
         render();
       } else {
         st.methodOverride = null;
         st.prevMethod = v;
-        const patch = {threshold_method: v, guided_label: null};
+        const patch = {threshold_method: v, solid_phases: null, guided_label: null};
         if (v === 'manual' && st.slice) {
           const hist = buildHist(getWorkingGrey(), st.slice.mask, opts.getConfig().envelope_mode === 'full');
           patch.threshold_value = toRaw(otsu(hist));

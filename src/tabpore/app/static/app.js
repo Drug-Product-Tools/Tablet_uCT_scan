@@ -9,6 +9,7 @@ let INPUT = null;        // {upload: id} or {path: '...'}
 let LOAD = {};           // raw volume parameters
 let PREFILL = null;      // settings of an earlier analysis, for "Run again"
 let GUIDED_LABEL = null; // label-guided note for Step 5 review
+let SOLID_PHASES = null; // multi-density powder cuts from calibrator (optional)
 let WIZ_STEP = 1;
 let PORE_MODE = null;    // '2d' | '2d3d' | null
 let WATER_MODEL = null;  // true | false | null
@@ -125,7 +126,7 @@ function pickError(msg) {
   const e = $('pick-err'); e.textContent = msg; e.hidden = false;
 }
 function resetSetup() {
-  SCAN = INPUT = null; LOAD = {}; PREFILL = null; GUIDED_LABEL = null;
+  SCAN = INPUT = null; LOAD = {}; PREFILL = null; GUIDED_LABEL = null; SOLID_PHASES = null;
   PORE_MODE = null; WATER_MODEL = null;
   setPickStage('pick'); $('pick-err').hidden = true;
   setWizStep(1);
@@ -184,7 +185,7 @@ async function uploadFiles(list) {
   if (!list.length) { location.hash = '#setup'; pickError('No files found there.'); return; }
   if (section !== 'setup') { history.replaceState(null, '', '#setup'); setSection('setup'); }
   setWizStep(1);
-  PREFILL = null; LOAD = {}; GUIDED_LABEL = null;
+  PREFILL = null; LOAD = {}; GUIDED_LABEL = null; SOLID_PHASES = null;
   setPickStage('upl');
   const total = list.reduce((a, x) => a + x.file.size, 0), top = list[0].path.split('/')[0];
   $('upl-name').textContent = list.length === 1 ? list[0].file.name : (list[0].path.includes('/') ? top : list.length + ' files') + ' · ' + nf(list.length) + ' files';
@@ -268,6 +269,7 @@ function initStep2() {
     WATER_MODEL = null;
   }
   GUIDED_LABEL = null;
+  SOLID_PHASES = (PREFILL && Array.isArray(P.solid_phases) && P.solid_phases.length >= 2) ? P.solid_phases : null;
   $('s2-err').hidden = true;
   syncCrop();
   setWizStep(2);
@@ -407,6 +409,7 @@ function collectSettings() {
     else s[k] = k === 'low_memory' ? (e.value === 'auto' ? 'auto' : e.value === 'true') : k === 'bin_factor' ? +e.value : e.value;
   }
   if (s.threshold_method !== 'manual') delete s.threshold_value;
+  if (SOLID_PHASES && SOLID_PHASES.length >= 2) s.solid_phases = SOLID_PHASES;
   for (const k of ['min_pore_voxels', 'closing_radius_um', 'shell_exclusion_um', 'surface_tension_n_m', 'viscosity_pa_s', 'contact_angle_deg'])
     if (s[k] == null || !isFinite(s[k])) delete s[k];
   if (s.min_pore_voxels != null) s.min_pore_voxels = Math.round(s.min_pore_voxels);
@@ -438,6 +441,7 @@ function enterStep4() {
         if (patch.denoise) $('i-denoise').value = patch.denoise;
         if (patch.threshold_method) $('i-thr').value = patch.threshold_method;
         if ('threshold_value' in patch) $('i-thrv').value = patch.threshold_value == null ? '' : patch.threshold_value;
+        if ('solid_phases' in patch) SOLID_PHASES = patch.solid_phases;
         if ('guided_label' in patch) GUIDED_LABEL = patch.guided_label;
         syncDependentFields();
         if (patch.toast) toast(patch.toast);
@@ -486,9 +490,14 @@ function renderReview() {
     ['Analysed slices', `z = ${CROP.z0} to ${CROP.z1} (${nf(kept)} slices · ${((kept * s.voxel_size_um) / 1000).toFixed(2)} mm)`],
     ['Effective voxel size', `${niceVs(effVs)} µm (${s.bin_factor || 1}× binning)`],
     ['Segmentation', `${s.denoise} denoise · ${thrTxt} · ${s.closing_radius_um ?? 100} µm envelope · min ${s.min_pore_voxels ?? 8} vox`],
+  ];
+  if (s.solid_phases && s.solid_phases.length >= 2) {
+    rows.push(['Powder density phases', s.solid_phases.map(p => p.label).join(' · ')]);
+  }
+  rows.push(
     ['3D network & water', s.network ? `Channel skeleton + ${s.ingress ? 'illustrative capillary model' : 'geometry only'}` : '2D/volumetric porosity only'],
     ['Execution estimate', estimateText(s)],
-  ];
+  );
   $('rev-dl').replaceChildren(...rows.map(([k, v]) => el('div', {class: 'rev-row'}, el('dt', {text: k}), el('dd', {text: v}))));
   $('start-err').hidden = true;
 }
@@ -499,7 +508,7 @@ async function startAnalysis() {
   $('b-start').disabled = true;
   try {
     const r = await post('/api/runs', {input: {...INPUT, load: LOAD}, sample: $('i-sample').value.trim(), settings: s});
-    PREFILL = null; GUIDED_LABEL = null;
+    PREFILL = null; GUIDED_LABEL = null; SOLID_PHASES = null;
     toast('Started analysis');
     location.hash = '#run=' + encodeURIComponent(r.id);
   } catch (ex) {
@@ -1002,13 +1011,13 @@ $('p-change-goals').onclick = () => setWizStep(3);
 $('p-reset').onclick = () => {
   fillSettings(INFO.defaults, {});
   applyGoalSettings();
-  GUIDED_LABEL = null;
+  GUIDED_LABEL = null; SOLID_PHASES = null;
   if (calibrator) calibrator.reset();
   toast('Reset parameters to defaults');
 };
 for (const id of ['i-denoise', 'i-thr', 'i-thrv', 'i-minpore', 'i-bright', 'i-roi']) {
   $(id).addEventListener(id === 'i-thrv' || id === 'i-minpore' ? 'input' : 'change', () => {
-    if (id === 'i-thr' || id === 'i-thrv') GUIDED_LABEL = null;
+    if (id === 'i-thr' || id === 'i-thrv') { GUIDED_LABEL = null; SOLID_PHASES = null; }
     syncDependentFields();
     if (calibrator) calibrator.refresh();
   });

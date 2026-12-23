@@ -93,6 +93,7 @@ class Config:
     threshold_method: str = "otsu"
     threshold_value: float | None = None
     multiotsu_classes: int = 3
+    solid_phases: list | None = None
     ignore_value: float | None = None
     pores_are_bright: bool = False
     envelope_mode: str = "auto"

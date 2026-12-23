@@ -33,6 +33,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from ._utils import edt, slab_ranges, structure
+from .segment import classify_solid_phases, resolve_solid_phases
 
 log = logging.getLogger("tabpore")
 
@@ -918,8 +919,15 @@ def analyze_lowmem(source, config=None, *, meta=None, voxel_size_um: float | Non
     if pore_dt is not None and not cfg.keep_workdir:
         work.drop("pore_dt")
     vol_view = den_array.memmap() if den_array is not None else _SourceView(source)
+    sp_spec = resolve_solid_phases(cfg, thr)
+    solid_phases = None
+    if sp_spec:
+        solid_phases = classify_solid_phases(
+            den_read, lambda a, b: labels.read(a, b) == 1, shape, sp_spec, vs, n_env, chunk=ch
+        )
     res = AnalysisResult(cfg, meta, vs, voxel_units, thr, seg, open_v, geom, por, perc, sens, profiles, psd,
-                         psd_summary, density, network, vol_view, time.perf_counter() - t_start, warnings, prep)
+                         psd_summary, density, network, vol_view, time.perf_counter() - t_start, warnings, prep,
+                         solid_phases=solid_phases)
     res.labels = labels
     res.work = work
     res.memory["peak_gb_by_step"] = peaks
